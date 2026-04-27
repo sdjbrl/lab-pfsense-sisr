@@ -48,7 +48,7 @@ Vagrant.configure("2") do |config|
   # Simule un poste utilisateur sur le réseau LAN
   # ──────────────────────────────────────────────
   config.vm.define "client-lan" do |cli|
-    cli.vm.box      = "debian/bookworm64"
+    cli.vm.box      = "bento/debian-12"
     cli.vm.hostname = "client-lan"
 
     cli.vm.network "private_network", ip: "10.0.1.10", virtualbox__intnet: "lan-net"
@@ -61,11 +61,14 @@ Vagrant.configure("2") do |config|
 
     # Configure la gateway vers pfSense
     cli.vm.provision "shell", inline: <<-SHELL
-      ip route del default 2>/dev/null || true
-      ip route add default via 10.0.1.1
-      echo "nameserver 10.0.1.1" > /etc/resolv.conf
-      apt-get update -qq && apt-get install -y -qq curl wget nmap tcpdump
-      echo "✅ Client LAN prêt — GW: 10.0.1.1"
+      # 0. Fix DNS et miroir apt (VirtualBox NAT DNS = 10.0.2.3)
+      echo "nameserver 10.0.2.3" > /etc/resolv.conf
+      sed -i 's|httpredir.debian.org|deb.debian.org|g' /etc/apt/sources.list
+      # 1. Packages via NAT (route par défaut préservée)
+      apt-get update -qq && apt-get install -y -qq curl wget nmap tcpdump || true
+      # 2. Ajouter route vers le LAN pfSense (sans toucher la route par défaut NAT)
+      ip route add 10.0.1.0/24 via 10.0.1.1 dev eth1 2>/dev/null || true
+      echo "✅ Client LAN prêt — IP: 10.0.1.10 | GW pfSense: 10.0.1.1"
     SHELL
   end
 
@@ -74,7 +77,7 @@ Vagrant.configure("2") do |config|
   # Simule un serveur exposé en DMZ
   # ──────────────────────────────────────────────
   config.vm.define "srv-dmz" do |dmz|
-    dmz.vm.box      = "debian/bookworm64"
+    dmz.vm.box      = "bento/debian-12"
     dmz.vm.hostname = "srv-dmz"
 
     dmz.vm.network "private_network", ip: "10.0.2.10", virtualbox__intnet: "dmz-net"
@@ -86,12 +89,15 @@ Vagrant.configure("2") do |config|
     end
 
     dmz.vm.provision "shell", inline: <<-SHELL
-      ip route del default 2>/dev/null || true
-      ip route add default via 10.0.2.1
-      echo "nameserver 10.0.2.1" > /etc/resolv.conf
-      apt-get update -qq
-      apt-get install -y -qq apache2 curl
+      # 0. Fix DNS et miroir apt (VirtualBox NAT DNS = 10.0.2.3)
+      echo "nameserver 10.0.2.3" > /etc/resolv.conf
+      sed -i 's|httpredir.debian.org|deb.debian.org|g' /etc/apt/sources.list
+      # 1. Packages via NAT (route par défaut préservée)
+      apt-get update -qq && apt-get install -y -qq apache2 curl || true
+      # 2. Ajouter route vers la DMZ pfSense (sans toucher la route par défaut NAT)
+      ip route add 10.0.2.0/24 via 10.0.2.1 dev eth1 2>/dev/null || true
       # Page de test personnalisée
+      mkdir -p /var/www/html
       cat > /var/www/html/index.html << 'EOF'
 <!DOCTYPE html>
 <html>
@@ -106,6 +112,7 @@ EOF
       systemctl enable apache2 && systemctl start apache2
       echo "✅ Serveur DMZ prêt — Apache sur 10.0.2.10:80"
     SHELL
+
   end
 
 end
